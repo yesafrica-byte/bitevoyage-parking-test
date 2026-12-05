@@ -1,0 +1,81 @@
+name: Parking Expanded Pilot Preview Test
+
+"on": [workflow_dispatch]
+permissions: {}
+concurrency:
+  group: parking-expanded-pilot-preview-test
+  cancel-in-progress: false
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - name: Verify protected eighteen-site preview
+        env:
+          PARKING_PILOT_PREVIEW_TOKEN: ${{ secrets.PARKING_PILOT_PREVIEW_TOKEN }}
+        run: |
+          python3 - <<'PY'
+          import os, re, json, ssl
+          from http.client import HTTPSConnection
+          HOST='bitevoyage-parking.yesafrica.workers.dev'
+          PATH='/api/preview/ts-pilot-expanded'
+          token=os.environ.get('PARKING_PILOT_PREVIEW_TOKEN','')
+          def fail(code):
+              print(json.dumps({'status':'error','code':code}),flush=True)
+              raise SystemExit(1)
+          if not re.fullmatch(r'[A-Za-z0-9_-]{48,128}',token):
+              fail('missing_or_invalid_preview_secret')
+          def request(path,auth=None):
+              conn=HTTPSConnection(HOST,timeout=20,context=ssl.create_default_context())
+              headers={'Accept':'application/json','User-Agent':'BiteVoyage-Pilot-Preview/1.1'}
+              if auth is not None: headers['Authorization']='Bearer '+auth
+              try:
+                  conn.request('GET',path,headers=headers)
+                  res=conn.getresponse(); raw=res.read(100001)
+                  if len(raw)>100000: fail('oversize_response')
+                  try: body=json.loads(raw)
+                  except Exception: fail('non_json_response_'+str(res.status))
+                  if not isinstance(body,dict): fail('invalid_response')
+                  return res.status,body,res.getheader('Cache-Control','')
+              except SystemExit: raise
+              except Exception: fail('network_error')
+              finally: conn.close()
+          def require(condition,code):
+              if not condition: fail(code)
+          def no_values(body):
+              if isinstance(body,dict):
+                  return all(k not in ('available','total','occupancyPercent','baseId') and no_values(v) for k,v in body.items())
+              if isinstance(body,list): return all(no_values(v) for v in body)
+              return True
+          def passed(name,**extra): print(json.dumps({'test':name,'status':'pass',**extra}),flush=True)
+          s,b,c=request('/api/diagnostics/ts-pilot')
+          require(s==200 and b.get('pilotRevision')=='r2' and b.get('displayAllowed') is False and no_values(b),'diagnostic_regression')
+          passed('r2_diagnostics')
+          s,b,c=request('/api/live/ts-pilot-expanded')
+          require(s==403 and b.get('status') in ('pilot_disabled','expansion_disabled') and no_values(b),'public_expansion_not_disabled')
+          passed('public_expansion_disabled')
+          for name,auth in [('missing_token',None),('wrong_token',('A' if token[0]!='A' else 'B')+token[1:])]:
+              s,b,c=request(PATH,auth)
+              require(s==401 and b.get('status')=='unauthorized' and no_values(b),'authorization_check_'+name+'_'+str(s))
+              passed(name,httpStatus=s)
+          s,b,c=request(PATH,token)
+          if s!=200 or b.get('status')!='ok':
+              safe={'stale_data','review_required','preview_disabled','unauthorized','invalid_row','invalid_snapshot','invalid_timestamp','no_data','kv_read_error','base_read_error','not_configured'}
+              code=b.get('status'); fail('preview_'+str(s)+'_'+(code if isinstance(code,str) and code in safe else 'unexpected'))
+          require('no-store' in c and b.get('pilotRevision')=='r6' and b.get('previewOnly') is True and b.get('productionReady') is False and b.get('displayAllowed') is False,'preview_policy')
+          require(b.get('sourceUpdatedAt') is None and b.get('freshness')=='recently_collected' and b.get('matchedCount')==18 and b.get('reviewCount')==0,'preview_metadata')
+          sites=b.get('sites'); require(isinstance(sites,list) and len(sites)==18,'site_count')
+          expected_ids={'122-2-000004:7d85aef6aded0dab2880', '108-2-000019:b9b18b544c66da92dbf1', '121-2-000004:e781e969e59010b29023', '118-2-000012:0476400afcab83b4d411', '101-1-000008:096cb6582d622deff971', '114-2-000018:9ca94da6a59c6ce11e95', '101-1-000021:67db8a349189d1bd3770', '118-2-000001:726d85bb45af75202f9c', '121-2-000010:6228c449ce4124472cae', '108-2-000017:282350c4be7dc6a48e7a', '108-2-000016:03c9e7526f764858d56f', '108-2-000009:6ba44a694da27193eae5', '108-2-000021:f05a6a1d76eacf105ba6', '123-2-000003:f728ee9fed1e52c7ccad', '108-2-000018:c3c0dbd679d2e08e60be', '118-2-000009:1bbbad0f872a25c8b7db', '117-2-000009:c6554db2f7e6de8d4220', '122-2-000009:128045c73987239b1a4f'}
+          ids=set()
+          for row in sites:
+              require(isinstance(row,dict),'site_schema')
+              pid=row.get('baseId'); total=row.get('total'); free=row.get('available')
+              require(isinstance(pid,str) and pid not in ids and type(total) is int and type(free) is int and total>0 and 0<=free<=total,'site_values')
+              ids.add(pid); ratio=free/total
+              expected='full' if free==0 else 'busy' if ratio<=.2 else 'moderate' if ratio<=.5 else 'available'
+              require(row.get('availabilityState')==expected and row.get('sourceUpdatedAt') is None,'site_state')
+              require(row.get('occupancyPercent')==int((1-ratio)*100+.5),'site_occupancy')
+          require(ids==expected_ids,'identity_set_mismatch')
+          passed('authenticated_preview',httpStatus=s,matchedCount=len(ids),productionReady=False,displayAllowed=False)
+          print(json.dumps({'status':'ok','pilotRevision':'r6','verifiedSites':len(ids),'publicDisplay':False}),flush=True)
+          PY
