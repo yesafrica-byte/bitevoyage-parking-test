@@ -1,7 +1,6 @@
 name: TS API HTTPS Test
 
-on:
-  workflow_dispatch:
+"on": [workflow_dispatch]
 
 permissions: {}
 
@@ -70,4 +69,3 @@ jobs:
           print(json.dumps(result, ensure_ascii=False))
           raise SystemExit(0 if result['status'] == 'ok' else 1)
           PY
-
