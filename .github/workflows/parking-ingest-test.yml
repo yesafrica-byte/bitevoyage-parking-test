@@ -1,1 +1,94 @@
+name: Parking Ingest Connection Test
+
+"on": [workflow_dispatch]
+
+permissions: {}
+concurrency:
+  group: parking-ingest-connection-test
+  cancel-in-progress: false
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Verify HTTPS authentication and KV write
+        env:
+          PARKING_INGEST_TOKEN: ${{ secrets.PARKING_INGEST_TOKEN }}
+        run: |
+          python3 - <<'PY'
+          import os, re, json
+          from datetime import datetime
+          from http.client import HTTPSConnection
+
+          HOST = 'bitevoyage-parking-ingest.yesafrica.workers.dev'
+          class SafeError(Exception):
+              pass
+
+          def call(method, path, token=None):
+              conn = HTTPSConnection(HOST, timeout=30)
+              headers = {'Accept': 'application/json'}
+              if token is not None:
+                  headers['Authorization'] = 'Bearer ' + token
+              try:
+                  # No request body: V1.0.0 accepts empty POST only.
+                  conn.request(method, path, body=None, headers=headers)
+                  resp = conn.getresponse()
+                  status = resp.status
+                  data = resp.read(16385)
+                  if len(data) > 16384:
+                      raise SafeError('response_too_large')
+                  try:
+                      obj = json.loads(data)
+                  except (ValueError, UnicodeError):
+                      raise SafeError(f'non_json_http_{status}') from None
+                  if not isinstance(obj, dict):
+                      raise SafeError('unexpected_response_shape')
+                  return status, obj
+              finally:
+                  conn.close()
+
+          def expect(label, method, path, expected, check, token=None):
+              status, obj = call(method, path, token)
+              ok = status == expected and check(obj)
+              print(json.dumps({'test': label, 'httpStatus': status,
+                                'status': 'pass' if ok else 'fail'}), flush=True)
+              if not ok:
+                  raise SafeError(label + '_failed')
+              return obj
+
+          def main():
+              key = os.environ.get('PARKING_INGEST_TOKEN', '')
+              if not re.fullmatch(r'[A-Za-z0-9]{64}', key):
+                  raise SafeError('missing_or_invalid_secret_format')
+              expect('health', 'GET', '/health', 200,
+                     lambda x: x.get('status') == 'ok' and x.get('version') == '1.0.0'
+                     and x.get('mode') == 'diagnostic_only'
+                     and all(x.get(k) is True for k in ('kvBound','kvReadable','tokenConfigured')))
+              expect('missing_token', 'POST', '/v1/test', 401,
+                     lambda x: x.get('code') == 'unauthorized')
+              wrong = ('A' if key[0] != 'A' else 'B') + key[1:]
+              expect('wrong_token', 'POST', '/v1/test', 401,
+                     lambda x: x.get('code') == 'unauthorized', wrong)
+              expect('wrong_method', 'GET', '/v1/test', 405,
+                     lambda x: x.get('code') == 'method_not_allowed')
+              result = expect('authenticated_kv_write', 'POST', '/v1/test', 200,
+                     lambda x: x.get('status') == 'ok' and x.get('mode') == 'diagnostic_only'
+                     and x.get('version') == '1.0.0' and x.get('key') == 'ingest-test'
+                     and isinstance(x.get('receivedAt'), str), key)
+              stamp = datetime.fromisoformat(result['receivedAt'].replace('Z', '+00:00'))
+              if stamp.tzinfo is None:
+                  raise SafeError('invalid_timestamp')
+              print(json.dumps({'status':'ok','passed':5,'kvKey':'ingest-test',
+                                'receivedAt':stamp.isoformat(), 'productionReady':False}), flush=True)
+
+          try:
+              main()
+          except SafeError as e:
+              print(json.dumps({'status':'error','code':str(e)}), flush=True)
+              raise SystemExit(1) from None
+          except Exception as e:
+              print(json.dumps({'status':'error','errorType':type(e).__name__}), flush=True)
+              raise SystemExit(1) from None
+          PY
 
