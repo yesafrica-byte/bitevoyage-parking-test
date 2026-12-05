@@ -4,7 +4,7 @@ name: TS Seoul Staging Sync
   workflow_dispatch:
     inputs:
       page_size:
-        description: "Rows per request (manual test; scheduled runs keep 10)"
+        description: "Rows per request (scheduled runs use 100)"
         required: true
         type: choice
         default: "100"
@@ -27,7 +27,7 @@ jobs:
     steps:
       - name: Collect and send verified Seoul XML snapshot
         env:
-          TS_PAGE_SIZE: ${{ github.event_name == 'workflow_dispatch' && inputs.page_size || '10' }}
+          TS_PAGE_SIZE: ${{ github.event_name == 'workflow_dispatch' && inputs.page_size || '100' }}
           TS_API_KEY: ${{ secrets.TS_API_KEY }}
           PARKING_INGEST_TOKEN: ${{ secrets.PARKING_INGEST_TOKEN }}
         run: |
