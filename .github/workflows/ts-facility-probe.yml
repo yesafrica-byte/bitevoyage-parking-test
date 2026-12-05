@@ -1,1 +1,128 @@
+name: TS Facility XML Probe
+
+"on": [workflow_dispatch]
+
+permissions: {}
+concurrency:
+  group: ts-facility-probe
+  cancel-in-progress: false
+
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - name: Probe facility XML
+        env:
+          TS_API_KEY: ${{ secrets.TS_API_KEY }}
+        run: |
+          python3 - <<'PY'
+          import os, time, json, re, math
+          from datetime import datetime, timezone
+          from pathlib import Path
+          import urllib.request as req
+          import urllib.parse as parse
+          import urllib.error as err
+          import xml.etree.ElementTree as ET
+
+          class SafeError(Exception):
+              pass
+          class NoRedirect(req.HTTPRedirectHandler):
+              def redirect_request(self, *args, **kwargs):
+                  return None
+          def now():
+              return datetime.now(timezone.utc).isoformat()
+          def digits(value):
+              value = (value or '').strip()
+              return int(value) if re.fullmatch(r'[0-9]{1,12}', value) else None
+          def checked_page(root, page, size):
+              code = digits(root.findtext('resultCode') or root.findtext('.//returnReasonCode'))
+              if code != 0:
+                  raise SafeError(f'provider_error_{code}')
+              total = digits(root.findtext('totalCount'))
+              if total is None or digits(root.findtext('pageNo')) != page or digits(root.findtext('numOfRows')) != size:
+                  raise SafeError('invalid_pagination_metadata')
+              return total
+          def realtime_row(row, retrieved):
+              pid = (row.findtext('prk_center_id') or '').strip()
+              total = digits(row.findtext('pkfc_ParkingLots_total'))
+              free = digits(row.findtext('pkfc_Available_ParkingLots_total'))
+              if not re.fullmatch(r'[0-9A-Za-z-]{1,80}', pid) or total is None or free is None or not 0 <= free <= total or total == 0:
+                  return None
+              return {'tsId': pid, 'total': total, 'available': free,
+                      'retrievedAt': retrieved, 'sourceUpdatedAt': None}
+          def fetch(opener, key, operation, page, size, sido=None):
+              base = 'https://apis.data.go.kr/B553881/Parking_v1/' + operation
+              params = {'serviceKey':key,'pageNo':str(page),'numOfRows':str(size),'format':'1'}
+              if sido is not None:
+                  params['sidoCd'] = sido
+              request = req.Request(base + '?' + parse.urlencode(params),
+                                    headers={'Accept':'application/xml, text/xml, */*'})
+              try:
+                  with opener.open(request, timeout=30) as response:
+                      if response.status != 200:
+                          raise SafeError(f'http_{response.status}')
+                      data = response.read(1024*1024+1)
+                  if len(data) > 1024*1024 or b'<!DOCTYPE' in data.upper() or b'<!ENTITY' in data.upper():
+                      raise SafeError('unsafe_or_large_xml')
+                  return ET.fromstring(data), now()
+              except err.HTTPError as e:
+                  raise SafeError(f'http_{e.code}') from None
+              except SafeError:
+                  raise
+              except Exception as e:
+                  raise SafeError(type(e).__name__) from None
+
+          TARGET_IDS = set(['01006-11291-00002-00-1', '01034-11291-00001-00-1', '01061-29391-00020-00-1', '01071-11291-00002-00-1', '01082-11291-00002-00-1', '01102-11291-00002-00-1', '01119-29391-00020-00-1', '01149-29391-00043-00-1', '01162-11291-00001-00-1', '01167-11291-00002-00-1', '01184-11291-00001-00-1', '01189-11291-00001-00-1', '01205-11191-00001-00-1', '01210-11291-00001-00-1', '01222-11291-00003-00-1', '01301-29391-00052-00-1', '01405-11191-00001-00-1', '01634-11191-00001-00-1', '01904-11291-00001-00-1', '02526-29392-00007-00-1', '02586-11191-00001-00-1', '02586-11291-00001-00-1', '02625-29391-00015-00-1', '03119-11191-00001-00-1', '03135-11291-00001-00-1', '03137-11191-00001-00-1', '03140-11191-00001-00-1', '03170-11191-00001-00-1', '03172-11291-00001-00-1', '03175-11291-00001-00-1', '03188-29391-00002-00-1', '03190-11191-00001-00-1', '03192-11191-00001-00-1', '03194-11191-00001-00-1', '03197-11191-00001-00-1', '03198-11191-00001-00-1', '03408-11191-00001-00-1', '04010-29391-00024-00-1', '04102-29391-00013-00-1', '04155-29391-00004-00-1', '04164-11291-00001-00-1', '04168-29391-00004-00-1', '04337-11291-00001-00-1', '04344-29391-00015-00-1', '04369-11191-00001-00-1', '04370-11291-00001-00-1', '04399-11191-00001-00-1', '04420-11191-00001-00-1', '04501-29391-00005-00-1', '04511-29391-00002-00-1', '04512-11191-00001-00-1', '04513-11191-00002-00-1', '04513-11291-00001-00-1', '04527-11191-00001-00-1', '04528-11191-00001-00-1', '04528-11191-00002-00-1', '04532-11191-00002-00-1', '04540-11291-00001-00-1', '04543-11191-00001-00-1', '04547-11191-00001-00-1', '04548-11191-00002-00-1', '04549-11191-00001-00-1', '04550-11191-00001-00-1', '04559-29391-00024-00-1', '04562-29391-00002-00-1', '04563-11191-00001-00-1', '04566-11191-00001-00-1', '04566-29391-00011-00-1', '04568-11191-00001-00-1', '04573-29392-00090-00-1', '04576-29391-00062-00-1', '04577-29391-00002-00-1', '04578-11291-00001-00-1', '04584-29391-00015-00-1', '04589-29391-00029-00-1', '04592-29391-00006-00-1', '04594-11291-00001-00-1', '04601-29391-00022-00-1', '04602-29391-00002-00-1', '04602-29391-00020-00-1', '04602-29391-00049-00-1', '04604-29391-00028-00-1', '04610-29392-00009-00-1', '04618-29391-00037-00-1', '04622-29391-00015-00-1', '04626-11191-00001-00-1', '04628-11291-00001-00-1', '04630-29391-00001-00-1', '04631-29391-00018-00-1', '04635-11191-00001-00-1', '04700-29392-00010-00-1', '04707-29391-00034-00-1', '04719-29391-00009-00-1', '04739-11191-00001-00-1', '04748-11291-00001-00-1', '04748-29391-00034-00-1', '04763-11291-00001-00-1', '04795-29391-00042-00-1', '04801-29391-00011-00-1', '04903-29391-00023-00-1', '04969-29391-00016-00-1', '04990-29391-00042-00-1', '05044-29392-00026-00-1', '05046-29391-00053-00-1', '05073-11191-00001-00-1', '05110-29391-00024-00-1', '05201-29391-00001-00-1', '05245-11291-00001-00-1', '05248-29392-00012-00-1', '05254-29391-00069-00-1', '05255-29391-12384-00-1', '05257-29391-00170-00-1', '05269-11191-00001-00-1', '05328-29392-00040-00-1', '05337-29391-00103-00-1', '05390-29391-00019-00-1', '05504-11191-00001-00-1', '05507-29391-00014-00-1', '05516-29391-00005-00-1', '05521-11291-00001-00-1', '05544-11191-00001-00-1', '05572-11291-00001-00-1', '05587-11291-00001-00-1', '05644-11291-00001-00-1', '05665-29391-00036-00-1', '05682-11291-00001-00-1', '05719-11291-00001-00-1', '05732-29391-00008-00-1', '05757-11291-00001-00-1', '05760-11291-00001-00-1', '06001-11291-00001-00-1', '06029-29391-00047-00-1', '06031-11191-00001-00-1', '06032-11291-00001-00-1', '06066-29391-00020-00-1', '06119-29391-00098-00-1', '06130-11291-00001-00-1', '06153-29391-00030-00-1', '06170-29391-00014-00-1', '06171-11291-00001-00-1', '06187-29391-00011-00-1', '06205-29391-00071-00-1', '06208-11291-00001-00-1', '06218-11291-00001-00-1', '06244-11291-00001-00-1', '06256-29391-00075-00-1', '06268-11291-00001-00-1', '06284-11191-00001-00-1', '06287-11191-00001-00-1', '06296-11291-00001-00-1', '06304-11291-00001-00-1', '06311-11291-00001-00-1', '06336-11291-00002-00-1', '06338-29391-00020-00-1', '06343-29392-00078-00-1', '06352-11191-00001-00-1', '06355-11191-00001-00-1', '06365-11291-00001-00-1', '06539-29391-00060-00-1', '06542-11291-00001-00-1', '06572-29391-00004-00-1', '06576-11291-00001-00-1', '06577-29391-00041-00-1', '06647-29392-00004-00-1', '06680-29391-12410-00-1', '06760-11291-00001-00-1', '06774-11291-00001-00-1', '06780-29391-00001-00-1', '06780-29391-00005-00-1', '06785-29391-00076-00-1', '06791-29391-00014-00-1', '06905-29391-00001-00-1', '07213-11191-00001-00-1', '07240-11191-00001-00-1', '07256-29391-00013-00-1', '07258-11191-00001-00-1', '07258-11291-00001-00-1', '07260-11191-00001-00-1', '07260-29391-00004-00-1', '07260-29391-00007-00-1', '07285-11191-00001-00-1', '07296-11291-00001-00-1', '07301-11291-00001-00-1', '07305-29391-00006-00-1', '07306-11191-00001-00-1', '07307-11291-00001-00-1', '07308-11291-00001-00-1', '07310-29391-00014-00-1', '07315-11291-00001-00-1', '07318-29391-12431-00-1', '07343-11191-00001-00-1', '07360-11191-00001-00-1', '07362-29391-00017-00-1', '07378-29391-00022-00-1', '07384-29391-00027-00-1', '07388-11291-00001-00-1', '07393-11191-00001-00-1', '07409-11191-00001-00-1', '07415-11191-00001-00-1', '07419-29391-00027-00-1', '07429-11291-00001-00-1', '07438-29391-00007-00-1', '07505-29391-00006-00-1', '07510-11191-00001-00-1', '07511-11191-00001-00-1', '07523-29391-12401-00-1', '07526-11191-00001-00-1', '07532-11191-00001-00-1', '07599-29391-00013-00-1', '07601-11191-00001-00-1', '07628-11191-00001-00-1', '07719-29391-00045-00-1', '07726-29391-00001-00-1', '07910-29391-00059-00-1', '07922-11191-00001-00-1', '07929-29392-00002-00-1', '07984-11191-00001-00-1', '08019-29392-00006-00-1', '08094-29391-00001-00-1', '08223-11291-00001-00-1', '08237-29391-00015-00-1', '08239-29391-12396-00-1', '08254-29391-00094-00-1', '08264-11191-00001-00-1', '08290-29391-00001-00-1', '08294-11191-00001-00-1', '08301-29391-00003-00-1', '08303-29391-00006-00-1', '08311-29391-00021-00-1', '08312-29391-00003-00-1', '08317-29391-00010-00-1', '08342-11191-00001-00-1', '08391-11291-00001-00-1', '08555-29391-00044-00-1', '08563-29391-12394-00-1', '08564-11291-00001-00-1', '08594-29391-00004-00-1'])
+          def main():
+              key = parse.unquote(os.environ.get('TS_API_KEY','').strip())
+              if not key:
+                  raise SafeError('missing_secret')
+              opener = req.build_opener(NoRedirect())
+              probes = [('national_1',1,None),('seoul_1',1,'11'),('seoul_10',10,'11'),('seoul_100',100,'11'),('national_100',100,None)]
+              results = []
+              for label,size,sido in probes:
+                  start=time.monotonic()
+                  report={'probe':label,'requestedRows':size,'sidoCd':sido}
+                  try:
+                      root,retrieved=fetch(opener,key,'PrkSttusInfo_v1',1,size,sido)
+                      total=checked_page(root,1,size)
+                      raw=root.findall('./PrkSttusInfo/Prk')
+                      rows=[]
+                      for item in raw:
+                          fields=['prk_center_id','prk_plce_nm','prk_plce_adres','prk_plce_entrc_la','prk_plce_entrc_lo','prk_cmprt_co','prk_plce_adres_sido','prk_plce_adres_sigungu','parkng_chrge_se_nm','prk_manage_agent_nm']
+                          row={f:(item.findtext(f) or '').strip() for f in fields}
+                          rows.append(row)
+                      unique={r['prk_center_id'] for r in rows if r['prk_center_id']}
+                      seoul=sum(r['prk_plce_adres_sido'] in ('서울','서울특별시') for r in rows)
+                      matches=unique & TARGET_IDS
+                      report.update(status='ok' if len(raw)==min(size,total) else 'review_required',providerTotal=total,received=len(raw),uniqueIds=len(unique),seoulRows=seoul,matchedRealtimeIds=len(matches),retrievedAt=retrieved)
+                      if sido=='11' and seoul!=len(raw):
+                          report['status']='review_required'
+                      report['rows']=rows
+                  except SafeError as e:
+                      report.update(status='error',code=str(e))
+                  report['elapsedMs']=round((time.monotonic()-start)*1000)
+                  results.append(report)
+                  print(json.dumps({k:v for k,v in report.items() if k!='rows'},ensure_ascii=False),flush=True)
+                  time.sleep(0.5)
+              out=Path('ts-facility-output');out.mkdir(exist_ok=True)
+              (out/'facility-probes.json').write_text(json.dumps({'productionReady':False,'targetRealtimeIds':len(TARGET_IDS),'probes':results},ensure_ascii=False,indent=2),encoding='utf-8')
+              print(json.dumps({'status':'diagnostics_complete','successfulProbes':sum(r['status']=='ok' for r in results),'attempted':len(results),'productionReady':False}),flush=True)
+          try:
+              main()
+          except SafeError as e:
+              print(json.dumps({'status':'error','code':str(e)}))
+              raise SystemExit(1) from None
+          except Exception as e:
+              print(json.dumps({'status':'error','errorType':type(e).__name__}))
+              raise SystemExit(1) from None
+          PY
+      - name: Save facility diagnostic files
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        with:
+          name: ts-facility-xml-probe
+          path: ts-facility-output/*.json
+          retention-days: 7
+          if-no-files-found: error
 
