@@ -24,7 +24,8 @@ jobs:
           import urllib.parse as parse
           import urllib.error as err
           import xml.etree.ElementTree as ET
-
+          from http.client import HTTPSConnection
+          
           class SafeError(Exception):
               pass
           class NoRedirect(req.HTTPRedirectHandler):
@@ -118,36 +119,52 @@ jobs:
                          'startedAt':start,'completedAt':now(),'sourceUpdatedAt':None,
                          'productionReady':False}
               return summary, list(rows.values())
-          BASE = 'https://bitevoyage-parking-ingest.yesafrica.workers.dev'
-
-          def worker_json(opener, path, payload=None, token=None):
+          HOST = 'bitevoyage-parking-ingest.yesafrica.workers.dev'
+          
+          def worker_json(path, payload=None, token=None):
+              # Use the same HTTPS client as successful Parking Ingest Connection Test #6.
+              # No automatic redirects, and no credentials in URLs or diagnostic output.
+              phase = 'worker_health' if path == '/health' else 'staging_write'
+              method = 'POST' if payload is not None else 'GET'
               headers = {'Accept':'application/json'}
               if token is not None:
                   headers['Authorization'] = 'Bearer ' + token
               if payload is not None:
                   headers['Content-Type'] = 'application/json'
-              request = req.Request(BASE + path, data=payload, headers=headers,
-                                    method='POST' if payload is not None else 'GET')
+              print(json.dumps({'phase':phase,'event':'request','client':'http.client'}),flush=True)
+              conn = HTTPSConnection(HOST, timeout=30)
               try:
-                  with opener.open(request, timeout=30) as response:
-                      status = response.status
-                      data = response.read(16385)
-              except err.HTTPError as e:
-                  status = e.code
-                  e.close()
-                  raise SafeError(f'worker_http_{status}') from None
+                  conn.request(method, path, body=payload, headers=headers)
+                  response = conn.getresponse()
+                  status = response.status
+                  content_type = (response.getheader('Content-Type') or '').lower()
+                  has_cf_ray = bool(response.getheader('CF-Ray'))
+                  data = response.read(16385)
               except Exception as e:
-                  raise SafeError('worker_' + type(e).__name__) from None
-              if status != 200 or len(data) > 16384:
-                  raise SafeError('invalid_worker_response')
+                  raise SafeError(phase + '_' + type(e).__name__) from None
+              finally:
+                  conn.close()
+              if len(data) > 16384:
+                  raise SafeError(phase + '_response_too_large')
               try:
                   result = json.loads(data)
               except (ValueError, UnicodeError):
-                  raise SafeError('invalid_worker_json') from None
-              if not isinstance(result, dict):
-                  raise SafeError('invalid_worker_response')
+                  result = None
+              known_codes = {'not_found','method_not_allowed','not_configured','unauthorized',
+                             'unsupported_media_type','body_too_large','invalid_json',
+                             'invalid_snapshot','snapshot_not_newer','kv_stage_failed'}
+              safe_code = result.get('code') if isinstance(result,dict) else None
+              if not isinstance(safe_code,str) or safe_code not in known_codes:
+                  safe_code = None
+              print(json.dumps({'phase':phase,'httpStatus':status,
+                                'responseKind':'json' if isinstance(result,dict) else ('html' if 'text/html' in content_type else 'other'),
+                                'cfRayPresent':has_cf_ray,'workerCode':safe_code}),flush=True)
+              if status != 200:
+                  raise SafeError(f'{phase}_http_{status}')
+              if not isinstance(result,dict):
+                  raise SafeError(phase + '_invalid_json')
               return result
-
+          
           def main():
               key = os.environ.get('TS_API_KEY','').strip()
               token = os.environ.get('PARKING_INGEST_TOKEN','')
@@ -157,7 +174,7 @@ jobs:
                   raise SafeError('missing_or_invalid_ingest_secret')
               key = parse.unquote(key)
               opener = req.build_opener(NoRedirect())
-              h = worker_json(opener,'/health')
+              h = worker_json('/health')
               if not (h.get('status') == 'ok' and h.get('version') == '1.0.0'
                       and h.get('revision') == 'r2' and h.get('snapshotMode') == 'staging_only'
                       and all(h.get(k) is True for k in ('kvBound','kvReadable','tokenConfigured'))):
@@ -172,7 +189,7 @@ jobs:
               if len(payload)>131072:
                   raise SafeError('payload_too_large')
               # Single authenticated write; never retry an ambiguous write automatically.
-              result = worker_json(opener,'/v1/ts-seoul/staging',payload,token)
+              result = worker_json('/v1/ts-seoul/staging',payload,token)
               if not (result.get('status') == 'ok' and result.get('mode') == 'staging_only'
                       and result.get('key') == 'ts-seoul-snapshot:staging' and result.get('received') == len(rows)
                       and result.get('productionReady') is False and 'sourceUpdatedAt' in result
@@ -181,7 +198,7 @@ jobs:
               print(json.dumps({'test':'staging_write','status':'pass','httpStatus':200,
                                 'key':'ts-seoul-snapshot:staging','received':len(rows),
                                 'productionReady':False,'sourceUpdatedAt':None}),flush=True)
-
+          
           try:
               main()
           except SafeError as e:
@@ -191,4 +208,3 @@ jobs:
               print(json.dumps({'status':'error','errorType':type(e).__name__}))
               raise SystemExit(1) from None
           PY
-
