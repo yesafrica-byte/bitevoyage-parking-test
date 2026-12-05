@@ -1,6 +1,9 @@
 name: TS Seoul Staging Sync
 
-"on": [workflow_dispatch]
+"on":
+  workflow_dispatch:
+  schedule:
+    - cron: '7,22,37,52 * * * *'
 
 permissions: {}
 concurrency:
