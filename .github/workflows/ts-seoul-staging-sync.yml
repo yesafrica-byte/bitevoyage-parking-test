@@ -2,6 +2,16 @@ name: TS Seoul Staging Sync
 
 "on":
   workflow_dispatch:
+    inputs:
+      page_size:
+        description: "Rows per request (manual test; scheduled runs keep 10)"
+        required: true
+        type: choice
+        default: "100"
+        options:
+          - "100"
+          - "50"
+          - "10"
   schedule:
     - cron: '7,22,37,52 * * * *'
 
@@ -17,6 +27,7 @@ jobs:
     steps:
       - name: Collect and send verified Seoul XML snapshot
         env:
+          TS_PAGE_SIZE: ${{ github.event_name == 'workflow_dispatch' && inputs.page_size || '10' }}
           TS_API_KEY: ${{ secrets.TS_API_KEY }}
           PARKING_INGEST_TOKEN: ${{ secrets.PARKING_INGEST_TOKEN }}
         run: |
@@ -108,7 +119,11 @@ jobs:
               rows = {}
               seen = set()
               duplicates = invalid = received = 0
-              size = 10
+              size_raw = os.environ.get('TS_PAGE_SIZE', '10')
+              if size_raw not in ('10','50','100'):
+                  raise SafeError('invalid_page_size')
+              size = int(size_raw)
+              print(json.dumps({'phase':'ts_collect','event':'start','pageSize':size}),flush=True)
               page = 1
               expected = None
               budget = {'remaining':8}
@@ -145,7 +160,7 @@ jobs:
                   time.sleep(0.25)
               summary = {'status':'ok' if duplicates == 0 and invalid == 0 else 'review_required',
                          'source':'TS','sidoCd':'11','format':'xml','providerTotal':expected,
-                         'pages':page,'received':received,'validUniqueRows':len(rows),
+                         'pages':page,'pageSize':size,'received':received,'validUniqueRows':len(rows),
                          'duplicateRows':duplicates,'invalidRows':invalid,
                          'startedAt':start,'completedAt':now(),'sourceUpdatedAt':None,
                          'productionReady':False}
