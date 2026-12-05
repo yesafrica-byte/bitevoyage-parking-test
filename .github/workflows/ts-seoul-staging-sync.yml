@@ -21,7 +21,7 @@ jobs:
           PARKING_INGEST_TOKEN: ${{ secrets.PARKING_INGEST_TOKEN }}
         run: |
           python3 - <<'PY'
-          import os, time, json, re, math
+          import os, time, json, re, math, ssl
           from datetime import datetime, timezone
           import urllib.request as req
           import urllib.parse as parse
@@ -55,7 +55,7 @@ jobs:
                   return None
               return {'tsId': pid, 'total': total, 'available': free,
                       'retrievedAt': retrieved, 'sourceUpdatedAt': None}
-          def fetch(opener, key, operation, page, size, sido=None):
+          def fetch_once(opener, key, operation, page, size, sido=None):
               base = 'https://apis.data.go.kr/B553881/Parking_v1/' + operation
               params = {'serviceKey':key,'pageNo':str(page),'numOfRows':str(size),'format':'1'}
               if sido is not None:
@@ -72,10 +72,37 @@ jobs:
                   return ET.fromstring(data), now()
               except err.HTTPError as e:
                   raise SafeError(f'http_{e.code}') from None
+              except err.URLError as e:
+                  if isinstance(e.reason, ssl.SSLCertVerificationError):
+                      raise SafeError('tls_certificate_error') from None
+                  if isinstance(e.reason, TimeoutError):
+                      raise SafeError('TimeoutError') from None
+                  raise SafeError('URLError') from None
               except SafeError:
                   raise
               except Exception as e:
                   raise SafeError(type(e).__name__) from None
+          # Retry only read requests with transient transport/server errors.
+          # Maximum two retries per page and eight extra calls per run.
+          RETRYABLE = {'URLError','TimeoutError','ConnectionResetError',
+                       'ConnectionAbortedError','RemoteDisconnected','IncompleteRead',
+                       'http_408','http_500','http_502','http_503','http_504','http_522'}
+          def fetch_with_retry(opener, key, operation, page, size, sido, budget):
+              for attempt in range(1,4):
+                  try:
+                      return fetch_once(opener,key,operation,page,size,sido)
+                  except SafeError as e:
+                      code = str(e)
+                      if code not in RETRYABLE or attempt == 3 or budget['remaining'] == 0:
+                          print(json.dumps({'phase':'ts_collect','event':'page_failed',
+                                            'page':page,'attempt':attempt,'code':code}),flush=True)
+                          raise SafeError(f'ts_page_{page}_{code}') from None
+                      budget['remaining'] -= 1
+                      delay = 2 ** attempt
+                      print(json.dumps({'phase':'ts_collect','event':'retry',
+                                        'page':page,'attempt':attempt,'code':code,
+                                        'delaySeconds':delay,'retryBudgetRemaining':budget['remaining']}),flush=True)
+                      time.sleep(delay)
           def collect(opener, key):
               start = now()
               rows = {}
@@ -84,8 +111,9 @@ jobs:
               size = 10
               page = 1
               expected = None
+              budget = {'remaining':8}
               while True:
-                  root, retrieved = fetch(opener,key,'PrkRealtimeInfo_v1',page,size,'11')
+                  root, retrieved = fetch_with_retry(opener,key,'PrkRealtimeInfo_v1',page,size,'11',budget)
                   count = checked_page(root,page,size)
                   if expected is None:
                       expected = count
