@@ -4,9 +4,14 @@ name: TS Seoul Facility Missing 105 Scan
   workflow_dispatch:
     inputs:
       start_page:
-        description: "Start page (26-251), scans at most 25 pages"
+        description: "Start page (26-251), resume from nextStartPage"
         required: true
-        default: "26"
+        default: "28"
+        type: string
+      max_pages:
+        description: "Maximum pages this run (1-25)"
+        required: true
+        default: "25"
         type: string
 
 permissions: {}
@@ -23,6 +28,7 @@ jobs:
         env:
           TS_API_KEY: ${{ secrets.TS_API_KEY }}
           START_PAGE: ${{ inputs.start_page }}
+          MAX_PAGES: ${{ inputs.max_pages }}
         run: |
           python3 - <<'PY'
           import os, time, json, re, math
@@ -59,7 +65,7 @@ jobs:
               request = req.Request(base + '?' + parse.urlencode(params),
                                     headers={'Accept':'application/xml, text/xml, */*'})
               try:
-                  with opener.open(request, timeout=30) as response:
+                  with opener.open(request, timeout=45) as response:
                       if response.status != 200:
                           raise SafeError(f'http_{response.status}')
                       data = response.read(4*1024*1024+1)
@@ -88,12 +94,25 @@ jobs:
               return total,rows,retrieved
 
 
-          def scan(opener,key,start):
-              seen=set(); matches={}; conflicts=set(); pages=[]; issue=None; total=None; calls=0
-              for page in range(start,min(start+25,252)):
-                  calls+=1
+          RETRYABLE = {'TimeoutError','URLError','ConnectionResetError','RemoteDisconnected','IncompleteRead','http_408','http_500','http_502','http_503','http_504'}
+          def scan(opener,key,start,max_pages=25):
+              seen=set(); matches={}; conflicts=set(); pages=[]; issue=None; total=None; calls=0; retries=0
+              deadline=time.monotonic()+15*60
+              for page in range(start,min(start+max_pages,252)):
                   try:
-                      count, rows, retrieved=facility_page(opener,key,page,1000)
+                      if time.monotonic()>=deadline:
+                          raise SafeError('batch_time_budget')
+                      for attempt in range(3):
+                          calls+=1
+                          try:
+                              count, rows, retrieved=facility_page(opener,key,page,1000)
+                              break
+                          except SafeError as e:
+                              if str(e) not in RETRYABLE or attempt==2 or time.monotonic()+50>=deadline:
+                                  raise
+                              retries+=1
+                              print(json.dumps({'page':page,'retry':attempt+1,'reason':str(e)}),flush=True)
+                              time.sleep(2*(attempt+1))
                       if count!=250817: raise SafeError('provider_total_changed_recheck_baseline')
                       total=count
                       if not rows: raise SafeError('empty_page')
@@ -111,7 +130,7 @@ jobs:
                       time.sleep(.5)
                   except SafeError as e:
                       issue=str(e);break
-              meta={'status':'review_required' if issue else 'batch_complete','startPage':start,'completedPages':[x['page'] for x in pages],'nextStartPage':pages[-1]['page']+1 if pages else start,'providerTotal':total,'apiCalls':calls,'targetIds':len(TARGET_IDS),'matchedIds':len(matches),'conflictingTargetIds':sorted(conflicts),'scanIssue':issue,'productionReady':False,'displayAllowed':False,'fullDatasetScanned':False,'completedAt':now()}
+              meta={'status':'review_required' if issue else 'batch_complete','startPage':start,'completedPages':[x['page'] for x in pages],'nextStartPage':pages[-1]['page']+1 if pages else start,'providerTotal':total,'apiCalls':calls,'retries':retries,'targetIds':len(TARGET_IDS),'matchedIds':len(matches),'conflictingTargetIds':sorted(conflicts),'scanIssue':issue,'productionReady':False,'displayAllowed':False,'fullDatasetScanned':False,'completedAt':now()}
               out=Path('ts-facility-missing-output');out.mkdir(exist_ok=True)
               (out/'missing-facility-batch.json').write_text(json.dumps({'metadata':meta,'rows':list(matches.values()),'unmatchedIds':sorted(TARGET_IDS-set(matches)),'pages':pages},ensure_ascii=False,indent=2),encoding='utf-8')
               print(json.dumps(meta,ensure_ascii=False),flush=True)
@@ -120,7 +139,9 @@ jobs:
               if not key: raise SafeError('missing_secret')
               start=digits(os.environ.get('START_PAGE'))
               if start is None or not 26<=start<=251: raise SafeError('invalid_start_page')
-              scan(req.build_opener(NoRedirect()),key,start)
+              max_pages=digits(os.environ.get('MAX_PAGES'))
+              if max_pages is None or not 1<=max_pages<=25: raise SafeError('invalid_max_pages')
+              scan(req.build_opener(NoRedirect()),key,start,max_pages)
           try:
               main()
           except SafeError as e:
@@ -135,3 +156,14 @@ jobs:
           path: ts-facility-missing-output/*.json
           retention-days: 7
           if-no-files-found: error
+      - name: Check batch result (artifact already saved)
+        run: |
+          python3 - <<'PY'
+          import json
+          from pathlib import Path
+          m=json.loads(Path('ts-facility-missing-output/missing-facility-batch.json').read_text(encoding='utf-8'))['metadata']
+          print(json.dumps(m,ensure_ascii=False))
+          if m['scanIssue'] and m['scanIssue']!='batch_time_budget':
+              print('Partial batch saved; resume at nextStartPage after reviewing the issue.')
+              raise SystemExit(1)
+          PY
