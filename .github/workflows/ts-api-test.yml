@@ -1,1 +1,73 @@
+name: TS API HTTPS Test
+
+on:
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - name: Test TS realtime XML
+        env:
+          TS_API_KEY: ${{ secrets.TS_API_KEY }}
+        run: |
+          python3 - <<'PY'
+          import os, time, json, re
+          import urllib.request as req
+          import urllib.parse as parse
+          import urllib.error as err
+          import xml.etree.ElementTree as ET
+
+          key = os.environ.get('TS_API_KEY', '').strip()
+          if not key:
+              print('ERROR: TS_API_KEY is missing')
+              raise SystemExit(1)
+          # Normalize an already URL-encoded key, then encode exactly once.
+          key = parse.unquote(key)
+          base = 'https://apis.data.go.kr/B553881/Parking_v1/PrkRealtimeInfo_v1'
+          params = {'serviceKey': key, 'pageNo': '1', 'numOfRows': '10',
+                    'format': '1', 'sidoCd': '11'}
+          class NoRedirect(req.HTTPRedirectHandler):
+              def redirect_request(self, *args, **kwargs):
+                  return None
+          opener = req.build_opener(NoRedirect())
+          start = time.monotonic()
+          result = {'source': 'github-actions', 'format': 'xml', 'sidoCd': '11'}
+          def digits(value):
+              return int(value) if value and re.fullmatch(r'[0-9]{1,12}', value) else None
+          try:
+              request = req.Request(base + '?' + parse.urlencode(params),
+                                    headers={'Accept': 'application/xml, text/xml, */*'})
+              with opener.open(request, timeout=30) as response:
+                  result['httpStatus'] = response.status
+                  data = response.read(1024 * 1024 + 1)
+              if len(data) > 1024 * 1024:
+                  raise ValueError('response too large')
+              root = ET.fromstring(data)
+              code = root.findtext('resultCode')
+              if code is None:
+                  code = root.findtext('.//returnReasonCode')
+              result['providerCode'] = digits(code)
+              result['total'] = digits(root.findtext('totalCount'))
+              rows = root.findall('./PrkRealtimeInfo/Prk')
+              result['received'] = len(rows)
+              result['validRows'] = sum(
+                  0 <= f <= t and t > 0
+                  for row in rows
+                  for t, f in [(digits(row.findtext('pkfc_ParkingLots_total')),
+                                digits(row.findtext('pkfc_Available_ParkingLots_total')))]
+                  if t is not None and f is not None and row.findtext('prk_center_id'))
+              result['status'] = 'ok' if result['providerCode'] == 0 and result['validRows'] > 0 else 'provider_error_or_empty'
+          except err.HTTPError as e:
+              result.update(status='http_error', httpStatus=e.code)
+          except Exception as e:
+              # Do not log URLs, raw response bodies, or exception messages.
+              result.update(status='request_or_parse_error', errorType=type(e).__name__)
+          result['elapsedMs'] = round((time.monotonic() - start) * 1000)
+          print(json.dumps(result, ensure_ascii=False))
+          raise SystemExit(0 if result['status'] == 'ok' else 1)
+          PY
 
