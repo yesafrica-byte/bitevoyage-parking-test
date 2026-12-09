@@ -1,0 +1,33 @@
+name: Parking Data Quality V1.3.7-C
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: parking-quality-v137c
+  cancel-in-progress: false
+jobs:
+  quality:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Unit tests
+        run: python -m unittest discover -s tests -p test_quality_v137c.py -v
+      - name: Audit production snapshot (read only)
+        run: python tools/audit_parking_v137c.py --out quality-report
+      - name: Publish job summary
+        if: always()
+        run: |
+          if [ -f quality-report/summary.md ]; then cat quality-report/summary.md >> "$GITHUB_STEP_SUMMARY"; fi
+      - name: Downloadable audit reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: parking-quality-v137c
+          path: quality-report/
+          if-no-files-found: warn
+          retention-days: 7
