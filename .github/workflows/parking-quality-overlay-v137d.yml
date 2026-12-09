@@ -1,0 +1,46 @@
+name: Parking Quality Overlay V1.3.7-D
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v5
+        with:
+          repository: yesafrica-byte/bitevoyage-parking
+          ref: main
+          path: production
+          persist-credentials: false
+      - uses: actions/setup-node@v5
+        with:
+          node-version: '22'
+          package-manager-cache: false
+      - name: Generate and test against production source
+        run: |
+          git -C production rev-parse HEAD
+          cp public/quality-review-v137d.mjs public/quality-v137d.mjs production/public/
+          cp tools/build_v137d.py production/tools/
+          cp tests/quality-v137d.test.mjs production/tests/
+          cd production
+          python3 tools/build_v137d.py
+          node --check public/app-v137d.mjs
+          node --check public/core-v137d.mjs
+          node --check public/quality-v137d.mjs
+          PARKING_INTEGRATION=1 node --test tests/quality-v137d.test.mjs tests/quality-v135.test.mjs
+      - name: Prepare deployment files (no automatic deployment)
+        run: |
+          mkdir -p deploy/public
+          cp production/public/app-v137d.mjs production/public/core-v137d.mjs production/public/quality-v137d.mjs production/public/quality-review-v137d.mjs deploy/public/
+          git -C production rev-parse HEAD > deploy/SOURCE-COMMIT.txt
+      - uses: actions/upload-artifact@v6
+        with:
+          name: parking-v137d-deployment
+          path: deploy/
+          if-no-files-found: error
+          retention-days: 7
