@@ -36,7 +36,7 @@ def read_bytes(rel, local=None):
     if local is not None:
         data = (local / rel).read_bytes()
     else:
-        req = urllib.request.Request(BASE + '/' + rel, headers={'User-Agent':'BiteVoyage-Quality-Audit/1.3.7-C','Accept':'application/json','Cache-Control':'no-cache','Accept-Encoding':'identity'})
+        req = urllib.request.Request(BASE + '/' + rel, headers={'User-Agent':'BiteVoyage-Quality-Audit/1.3.7-C.1','Accept':'application/json','Cache-Control':'no-cache','Accept-Encoding':'identity'})
         with urllib.request.urlopen(req, timeout=30) as resp:
             if not resp.geturl().startswith(BASE + '/'):
                 raise ValueError('unexpected redirect')
@@ -168,10 +168,10 @@ class Audit:
         try:
             obj=decode(fetch('api/live/seoul-batch2'))
             if not isinstance(obj,dict) or obj.get('status')!='ok' or obj.get('displayAllowed') is not True or not isinstance(obj.get('live'),dict):raise ValueError('public Batch2 response not available')
-            rows=obj['live']; providers=set(); fresh=0; mismatches=0; live_now=self.fixed_now or dt.datetime.now(UTC)
+            rows=obj['live']; providers=set(); fresh=0; mismatches=0; base_matched=0; base_missing=0; live_now=self.fixed_now or dt.datetime.now(UTC)
             for key,r in rows.items():
                 if not isinstance(r,dict):self.issue('live_invalid_row','review',detail=key);continue
-                rec=self.ids.get(key.split(':',1)[0]); p=r.get('providerId'); cap=r.get('capacity'); avail=r.get('available'); observed=stamp(r.get('observedAt'))
+                rec=self.ids.get(key); p=r.get('providerId'); cap=r.get('capacity'); avail=r.get('available'); observed=stamp(r.get('observedAt'))
                 if not isinstance(p,str) or not p or p in providers:self.issue('live_provider_id_unconfirmed_or_duplicate','review',rec,detail=key)
                 if isinstance(p,str):providers.add(p)
                 valid=number(cap) and number(avail) and 0<=avail<=cap and cap>0 and int(cap)==cap and int(avail)==avail
@@ -179,11 +179,14 @@ class Audit:
                 age=(live_now-observed).total_seconds() if observed else None
                 if valid and age is not None and -60<=age<1200:fresh+=1
                 else:self.issue('live_not_fresh_or_invalid','review',rec,detail=key)
-                if rec is None:self.issue('live_base_id_missing','review',detail=key)
-                elif rec.get('capacity')!=cap:
-                    mismatches+=1;self.issue('live_capacity_difference','review',rec,detail=f'base={rec.get("capacity")}; live={cap}')
+                if rec is None:
+                    base_missing+=1;self.issue('live_base_id_missing','review',detail=key)
+                else:
+                    base_matched+=1
+                    if rec.get('capacity')!=cap:
+                        mismatches+=1;self.issue('live_capacity_difference','review',rec,detail=f'base={rec.get("capacity")}; live={cap}')
             if obj.get('matchedCount')!=len(rows):self.issue('live_reported_count_mismatch','review')
-            self.live={'status':'checked','received':len(rows),'fresh_valid_count':fresh,'unique_provider_ids':len(providers),'capacity_difference_count':mismatches,'retrievedAt':obj.get('retrievedAt'),'providerRows':obj.get('providerRows')}
+            self.live={'status':'checked','received':len(rows),'fresh_valid_count':fresh,'unique_provider_ids':len(providers),'base_matched_count':base_matched,'base_missing_count':base_missing,'capacity_difference_count':mismatches,'retrievedAt':obj.get('retrievedAt'),'providerRows':obj.get('providerRows')}
         except Exception as e:
             self.live={'status':'unavailable','reason':str(e)};self.issue('live_check_unavailable','review',detail=e)
     def report(self,out):
@@ -191,13 +194,13 @@ class Audit:
         levels=collections.Counter(x['severity'] for x in self.issues)
         region_issues=collections.Counter(x['region'] for x in self.issues if x['region'])
         m=self.manifest if isinstance(self.manifest,dict) else {}
-        summary={'auditVersion':'1.3.7-C','auditedAt':self.now.isoformat(),'manifestGeneratedAt':m.get('generatedAt'),'manifestCount':m.get('count'),'readRows':len(self.rows),'uniqueIds':len(self.ids),'integrityErrors':levels['error'],'reviewFlags':levels['review'],'flaggedUniqueIds':len(self.bad_rows),'checks':dict(self.checks),'regions':{r:{'rows':n,'flags':region_issues[r]} for r,n in sorted(self.regions.items())},'seoulLive':self.live,'note':'Review flags are candidates, not verified errors. No data has been changed. Published rows cannot reveal source duplicates already discarded by the builder.'}
+        summary={'auditVersion':'1.3.7-C.1','auditedAt':self.now.isoformat(),'manifestGeneratedAt':m.get('generatedAt'),'manifestCount':m.get('count'),'readRows':len(self.rows),'uniqueIds':len(self.ids),'integrityErrors':levels['error'],'reviewFlags':levels['review'],'flaggedUniqueIds':len(self.bad_rows),'checks':dict(self.checks),'regions':{r:{'rows':n,'flags':region_issues[r]} for r,n in sorted(self.regions.items())},'seoulLive':self.live,'note':'Review flags are candidates, not verified errors. No data has been changed. Published rows cannot reveal source duplicates already discarded by the builder.'}
         (out/'summary.json').write_text(json.dumps(summary,ensure_ascii=False,indent=2),encoding='utf-8')
         def safe(x):
             s=str(x if x is not None else '');return "'"+s if s.lstrip().startswith(('=','+','-','@')) or s.startswith(('\t','\r','\n')) else s
         with (out/'issues.csv').open('w',encoding='utf-8-sig',newline='') as f:
             w=csv.DictWriter(f,fieldnames=['severity','code','region','id','name','address','detail']);w.writeheader();w.writerows({k:safe(v) for k,v in row.items()} for row in self.issues)
-        lines=['# Parking data quality audit 1.3.7-C','',f'- Manifest rows: {summary["manifestCount"]}',f'- Read rows / unique IDs: {len(self.rows)} / {len(self.ids)}',f'- Integrity errors: {levels["error"]}',f'- Review flags: {levels["review"]} (not verified errors)',f'- Seoul live check: {self.live.get("status","skipped")}','','## Flag counts','']
+        lines=['# Parking data quality audit 1.3.7-C.1','',f'- Manifest rows: {summary["manifestCount"]}',f'- Read rows / unique IDs: {len(self.rows)} / {len(self.ids)}',f'- Integrity errors: {levels["error"]}',f'- Review flags: {levels["review"]} (not verified errors)',f'- Seoul live check: {self.live.get("status","skipped")}','','## Flag counts','']
         lines.extend(f'- {k}: {v}' for k,v in sorted(self.checks.items()));(out/'summary.md').write_text('\n'.join(lines)+'\n',encoding='utf-8')
         print(json.dumps(summary,ensure_ascii=False,indent=2));return 1 if levels['error'] else 0
 
