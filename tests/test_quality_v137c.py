@@ -28,7 +28,25 @@ class Test(unittest.TestCase):
     def test_hours(self):
         self.assertTrue(time_ok('24:00'));self.assertFalse(time_ok('24:01'));a=Audit(NOW);a.inspect(row(),'서울');self.assertNotIn('hours_missing_or_malformed',a.checks)
     def test_live(self):
-        a=Audit(NOW);a.inspect(row(),'서울');obj={'status':'ok','displayAllowed':True,'matchedCount':1,'live':{'1:abc':{'providerId':'1','capacity':12,'available':0,'observedAt':'2026-12-09T09:59:00Z'}}};a.audit_live(lambda _:json.dumps(obj).encode());self.assertEqual(a.live['fresh_valid_count'],1);self.assertIn('live_capacity_difference',a.checks)
+        a=Audit(NOW);a.inspect(row(id='1:abc'),'서울');obj={'status':'ok','displayAllowed':True,'matchedCount':1,'live':{'1:abc':{'providerId':'1','capacity':12,'available':0,'observedAt':'2026-12-09T09:59:00Z'}}};a.audit_live(lambda _:json.dumps(obj).encode());self.assertEqual(a.live['fresh_valid_count'],1);self.assertIn('live_capacity_difference',a.checks);self.assertEqual(a.live['base_matched_count'],1);self.assertEqual(a.live['base_missing_count'],0)
+    def test_live_exact_id_not_prefix(self):
+        a=Audit(NOW)
+        a.inspect(row(id='100-2-000006:hashA'),'서울')
+        a.inspect(row(id='100-2-000006:hashB',capacity=12),'서울')
+        obj={'status':'ok','displayAllowed':True,'matchedCount':2,'live':{
+            '100-2-000006:hashB':{'providerId':'1','capacity':12,'available':0,'observedAt':'2026-12-09T09:59:00Z'},
+            '100-2-000006:hashC':{'providerId':'2','capacity':12,'available':5,'observedAt':'2026-12-09T09:59:00Z'}}}
+        a.audit_live(lambda _:json.dumps(obj).encode())
+        self.assertEqual(a.live['base_matched_count'],1)
+        self.assertEqual(a.live['base_missing_count'],1)
+        self.assertEqual(a.live['capacity_difference_count'],0)
+        self.assertEqual(a.checks['live_base_id_missing'],1)
+    def test_live_missing_legacy_prefix(self):
+        a=Audit(NOW);a.inspect(row(id='1'),'서울')
+        obj={'status':'ok','displayAllowed':True,'matchedCount':1,'live':{'1:abc':{'providerId':'1','capacity':10,'available':0,'observedAt':'2026-12-09T09:59:00Z'}}}
+        a.audit_live(lambda _:json.dumps(obj).encode())
+        self.assertEqual(a.live['base_missing_count'],1)
+        self.assertEqual(a.live['base_matched_count'],0)
     def test_json_duplicate(self):
         with self.assertRaises(ValueError):decode(b'{"a":1,"a":2}')
     def test_report_and_exit(self):
